@@ -8,7 +8,8 @@ function consoleaction(args, rights, sessionid, parent) {
     var reqId = args.reqId || '';
 
     if (process.platform !== 'win32') {
-        sendResponse(args.method === 'getPrinters' ? 'printersResult' : 'addPrinterResult', reqId, { error: 'Windows OS only.' });
+        var errAction = (args.method === 'getPrinters') ? 'printersResult' : 'actionResult';
+        sendResponse(errAction, reqId, { error: 'Windows OS only.' });
         return;
     }
 
@@ -16,6 +17,10 @@ function consoleaction(args, rights, sessionid, parent) {
         getPrinters(reqId);
     } else if (args.method === 'addPrinter') {
         addPrinter(args.uncPath, args.scope, reqId);
+    } else if (args.method === 'removePrinter') {
+        removePrinter(args.printerName, args.scope, reqId);
+    } else if (args.method === 'setDefaultPrinter') {
+        setDefaultPrinter(args.printerName, reqId);
     }
 }
 
@@ -28,6 +33,10 @@ function toBase64Utf16LE(str) {
         buf[i * 2 + 1] = (code >> 8) & 0xff;
     }
     return buf.toString('base64');
+}
+
+function psEscape(str) {
+    return String(str || '').replace(/'/g, "''");
 }
 
 function runPowerShell(psScript, callback) {
@@ -55,39 +64,48 @@ function getPrinters(reqId) {
         "$ErrorActionPreference = 'SilentlyContinue'",
         "$results = @()",
         "$seen = @{}",
+        "$loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
+        "$defaultPrinter = ''",
+        "$sid =$null",
+        "if ($loggedUser) {",
+        "  try {",
+        "    $nt = New-Object System.Security.Principal.NTAccount($loggedUser)",
+        "    $sid =$nt.Translate([System.Security.Principal.SecurityIdentifier]).Value",
+        "    $devVal = (Get-ItemProperty -Path ('Registry::HKEY_USERS\\' +$sid + '\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows') -Name 'Device').Device",
+        "    if ($devVal) { $defaultPrinter = ($devVal -split ',')[0].Trim() }",
+        "  } catch {}",
+        "}",
         "Get-Printer | ForEach-Object {",
-        "  $key = $_.Name.ToLower()",
+        "  $key =$_.Name.ToLower()",
         "  if (-not $seen.ContainsKey($key)) {",
-        "    $seen[$key] = $true",
-        "    $results += [PSCustomObject]@{ name = $_.Name; scope = 'All Users'; port = $_.PortName; driver = $_.DriverName }",
+        "    $seen[$key] =$true",
+        "    $isDef = ($defaultPrinter -ne '' -and $_.Name.ToLower() -eq$defaultPrinter.ToLower())",
+        "    $results += [PSCustomObject]@{ name = $_.Name; scope = 'All Users'; port =$_.PortName; driver = $_.DriverName; isDefault =$isDef }",
         "  }",
         "}",
         "$hklmPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Connections'",
         "if (Test-Path $hklmPath) {",
         "  Get-ChildItem $hklmPath | ForEach-Object {",
-        "    $pName = $_.PSChildName -replace ',', '\\'",
-        "    $key = $pName.ToLower()",
+        "    $pName =$_.PSChildName -replace ',', '\\'",
+        "    $key =$pName.ToLower()",
         "    if (-not $seen.ContainsKey($key)) {",
-        "      $seen[$key] = $true",
-        "      $results += [PSCustomObject]@{ name = $pName; scope = 'All Users'; port = 'Network (Per-Machine)'; driver = 'Print Server' }",
+        "      $seen[$key] =$true",
+        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq$defaultPrinter.ToLower())",
+        "      $results += [PSCustomObject]@{ name = $pName; scope = 'All Users'; port = 'Network (Per-Machine)'; driver = 'Print Server'; isDefault =$isDef }",
         "    }",
         "  }",
         "}",
-        "$loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
-        "if ($loggedUser) {",
-        "  try {",
-        "    $nt = New-Object System.Security.Principal.NTAccount($loggedUser)",
-        "    $sid = $nt.Translate([System.Security.Principal.SecurityIdentifier]).Value",
-        "    $hkuPath = 'Registry::HKEY_USERS\\' + $sid + '\\Printers\\Connections'",
-        "    if (Test-Path $hkuPath) {",
-        "      Get-ChildItem $hkuPath | ForEach-Object {",
-        "        $pName = $_.PSChildName -replace ',', '\\'",
-        "        $results += [PSCustomObject]@{ name = $pName; scope = 'Current User'; port = 'Network (Per-User)'; driver = 'Print Server' }",
-        "      }",
+        "if ($sid) {",
+        "  $hkuPath = 'Registry::HKEY_USERS\\' +$sid + '\\Printers\\Connections'",
+        "  if (Test-Path $hkuPath) {",
+        "    Get-ChildItem $hkuPath | ForEach-Object {",
+        "      $pName =$_.PSChildName -replace ',', '\\'",
+        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq$defaultPrinter.ToLower())",
+        "      $results += [PSCustomObject]@{ name = $pName; scope = 'Current User'; port = 'Network (Per-User)'; driver = 'Print Server'; isDefault =$isDef }",
         "    }",
-        "  } catch {}",
+        "  }",
         "}",
-        "$out = [PSCustomObject]@{ loggedInUser = $(if ($loggedUser) { $loggedUser } else { 'None' }); printers = $results }",
+        "$out = [PSCustomObject]@{ loggedInUser =$(if ($loggedUser) {$loggedUser } else { 'None' }); defaultPrinter = $defaultPrinter; printers =$results }",
         "$out | ConvertTo-Json -Depth 4 -Compress"
     ].join("\n");
 
@@ -106,18 +124,21 @@ function getPrinters(reqId) {
 
 function addPrinter(uncPath, scope, reqId) {
     if (!uncPath || !/^\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+$/.test(uncPath)) {
-        sendResponse('addPrinterResult', reqId, { error: 'Invalid UNC path format.' });
+        sendResponse('actionResult', reqId, { error: 'Invalid UNC path format.' });
         return;
     }
 
+    var safeUnc = psEscape(uncPath);
     var ps = '';
     if (scope === 'machine') {
         ps = [
             "$ErrorActionPreference = 'Stop'",
             "try {",
-            "  Start-Process -FilePath 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry /ga /n\"" + uncPath + "\" /q' -Wait -PassThru | Out-Null",
-            "  Restart-Service -Name Spooler -Force",
-            "  Write-Output 'OK:Printer added for All Users (Per-Machine).'",
+            "  $unc = '" + safeUnc + "'",
+            "  $p = Start-Process -FilePath 'rundll32.exe' -ArgumentList ('printui.dll,PrintUIEntry /ga /n\"' + $unc + '\" /q') -PassThru",
+            "  $p.WaitForExit(45000) | Out-Null",
+            "  Restart-Service -Name Spooler -Force -ErrorAction SilentlyContinue",
+            "  Write-Output ('OK:Printer ' + $unc + ' added for All Users (Per-Machine).')",
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
@@ -126,16 +147,17 @@ function addPrinter(uncPath, scope, reqId) {
         ps = [
             "$ErrorActionPreference = 'Stop'",
             "try {",
+            "  $unc = '" + safeUnc + "'",
             "  $loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
             "  if (-not $loggedUser) { throw 'No user is currently logged in.' }",
             "  $taskName = 'MeshAddPrinter_' + [guid]::NewGuid().ToString().Substring(0,8)",
-            "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument 'printui.dll,PrintUIEntry /in /n\"" + uncPath + "\" /q'",
-            "  $principal = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive",
-            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null",
+            "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument ('printui.dll,PrintUIEntry /in /n\"' + $unc + '\" /q')",
+            "  $principal = New-ScheduledTaskPrincipal -UserId$loggedUser -LogonType Interactive",
+            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal$principal -Force | Out-Null",
             "  Start-ScheduledTask -TaskName $taskName",
-            "  Start-Sleep -Seconds 5",
-            "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false",
-            "  Write-Output ('OK:Printer installation triggered for ' + $loggedUser + '.')",
+            "  Start-Sleep -Seconds 6",
+            "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue",
+            "  Write-Output ('OK:Printer ' + $unc + ' added for ' +$loggedUser + '.')",
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
@@ -143,14 +165,102 @@ function addPrinter(uncPath, scope, reqId) {
     }
 
     runPowerShell(ps, function (stdout, stderr) {
-        if (stdout.indexOf('OK:') === 0) {
-            sendResponse('addPrinterResult', reqId, { message: stdout.substring(3) });
-        } else if (stdout.indexOf('ERR:') === 0) {
-            sendResponse('addPrinterResult', reqId, { error: stdout.substring(4) });
-        } else {
-            sendResponse('addPrinterResult', reqId, { error: stderr || stdout || 'Unexpected error adding printer.' });
-        }
+        parseActionOutput(stdout, stderr, reqId);
     });
+}
+
+function removePrinter(printerName, scope, reqId) {
+    if (!printerName) {
+        sendResponse('actionResult', reqId, { error: 'Missing printer name.' });
+        return;
+    }
+
+    var safeName = psEscape(printerName);
+    var ps = '';
+    if (scope === 'Current User') {
+        ps = [
+            "$ErrorActionPreference = 'Stop'",
+            "try {",
+            "  $pName = '" + safeName + "'",
+            "  $loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
+            "  if (-not $loggedUser) { throw 'No user is currently logged in.' }",
+            "  $taskName = 'MeshDelPrinter_' + [guid]::NewGuid().ToString().Substring(0,8)",
+            "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument ('printui.dll,PrintUIEntry /dn /n\"' + $pName + '\" /q')",
+            "  $principal = New-ScheduledTaskPrincipal -UserId$loggedUser -LogonType Interactive",
+            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal$principal -Force | Out-Null",
+            "  Start-ScheduledTask -TaskName $taskName",
+            "  Start-Sleep -Seconds 4",
+            "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue",
+            "  Write-Output ('OK:Removed printer ' + $pName + ' for ' +$loggedUser + '.')",
+            "} catch {",
+            "  Write-Output ('ERR:' + $_.Exception.Message)",
+            "}"
+        ].join("\n");
+    } else {
+        ps = [
+            "$ErrorActionPreference = 'Stop'",
+            "try {",
+            "  $pName = '" + safeName + "'",
+            "  if ($pName.StartsWith('\\\\')) {",
+            "    $p = Start-Process -FilePath 'rundll32.exe' -ArgumentList ('printui.dll,PrintUIEntry /gd /n\"' + $pName + '\" /q') -PassThru",
+            "    $p.WaitForExit(30000) | Out-Null",
+            "    Restart-Service -Name Spooler -Force -ErrorAction SilentlyContinue",
+            "  } else {",
+            "    Remove-Printer -Name $pName -ErrorAction Stop",
+            "  }",
+            "  Write-Output ('OK:Removed printer ' + $pName + ' (All Users).')",
+            "} catch {",
+            "  Write-Output ('ERR:' + $_.Exception.Message)",
+            "}"
+        ].join("\n");
+    }
+
+    runPowerShell(ps, function (stdout, stderr) {
+        parseActionOutput(stdout, stderr, reqId);
+    });
+}
+
+function setDefaultPrinter(printerName, reqId) {
+    if (!printerName) {
+        sendResponse('actionResult', reqId, { error: 'Missing printer name.' });
+        return;
+    }
+
+    var safeName = psEscape(printerName);
+    var ps = [
+        "$ErrorActionPreference = 'Stop'",
+        "try {",
+        "  $pName = '" + safeName + "'",
+        "  $loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
+        "  if (-not $loggedUser) { throw 'No user is currently logged in. Default printer is per-user.' }",
+        "  $taskName = 'MeshDefPrinter_' + [guid]::NewGuid().ToString().Substring(0,8)",
+        "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument ('printui.dll,PrintUIEntry /y /n\"' + $pName + '\"')",
+        "  $principal = New-ScheduledTaskPrincipal -UserId$loggedUser -LogonType Interactive",
+        "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal$principal -Force | Out-Null",
+        "  Start-ScheduledTask -TaskName $taskName",
+        "  Start-Sleep -Seconds 3",
+        "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue",
+        "  Write-Output ('OK:Default printer set to ' + $pName + ' for ' +$loggedUser + '.')",
+        "} catch {",
+        "  Write-Output ('ERR:' + $_.Exception.Message)",
+        "}"
+    ].join("\n");
+
+    runPowerShell(ps, function (stdout, stderr) {
+        parseActionOutput(stdout, stderr, reqId);
+    });
+}
+
+function parseActionOutput(stdout, stderr, reqId) {
+    var okIdx = stdout.indexOf('OK:');
+    var errIdx = stdout.indexOf('ERR:');
+    if (okIdx !== -1) {
+        sendResponse('actionResult', reqId, { message: stdout.substring(okIdx + 3).trim() });
+    } else if (errIdx !== -1) {
+        sendResponse('actionResult', reqId, { error: stdout.substring(errIdx + 4).trim() });
+    } else {
+        sendResponse('actionResult', reqId, { error: stderr || stdout || 'Unexpected error executing printer action.' });
+    }
 }
 
 function sendResponse(actionName, reqId, payload) {
