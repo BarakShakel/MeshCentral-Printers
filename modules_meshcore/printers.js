@@ -24,40 +24,17 @@ function consoleaction(args, rights, sessionid, parent) {
     }
 }
 
-// Pure JS UTF-16LE to Base64 encoder (100% Duktape-safe, no Buffer dependency)
-function toBase64Utf16LE(str) {
-    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    var bytes = [];
-    for (var i = 0; i < str.length; i++) {
-        var code = str.charCodeAt(i);
-        bytes.push(code & 0xff);
-        bytes.push((code >> 8) & 0xff);
-    }
-    var out = '';
-    for (var j = 0; j < bytes.length; j += 3) {
-        var b1 = bytes[j];
-        var b2 = (j + 1 < bytes.length) ? bytes[j + 1] : 0;
-        var b3 = (j + 2 < bytes.length) ? bytes[j + 2] : 0;
-        var triplet = (b1 << 16) | (b2 << 8) | b3;
-
-        out += chars[(triplet >> 18) & 0x3f];
-        out += chars[(triplet >> 12) & 0x3f];
-        out += (j + 1 < bytes.length) ? chars[(triplet >> 6) & 0x3f] : '=';
-        out += (j + 2 < bytes.length) ? chars[triplet & 0x3f] : '=';
-    }
-    return out;
-}
-
 function psEscape(str) {
     return String(str || '').replace(/'/g, "''");
 }
 
+// Runs PowerShell purely in-memory via stdin (no temp files, no Base64 limits)
 function runPowerShell(psScript, callback) {
     try {
-        var encoded = toBase64Utf16LE(psScript);
+        var psExe = process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
         var child = child_process.execFile(
-            process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]
+            psExe,
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-']
         );
 
         var stdout = '';
@@ -67,9 +44,9 @@ function runPowerShell(psScript, callback) {
         child.on('exit', function () {
             callback(stdout.trim(), stderr.trim());
         });
-        if (child.stdin && typeof child.stdin.end === 'function') {
-            child.stdin.end();
-        }
+
+        child.stdin.write(psScript + '\r\n');
+        child.stdin.end();
     } catch (e) {
         callback('', 'Exec error: ' + e.message);
     }
@@ -123,7 +100,7 @@ function getPrinters(reqId) {
         "}",
         "$out = [PSCustomObject]@{ loggedInUser = $(if ($loggedUser) { $loggedUser } else { 'None' }); defaultPrinter = $defaultPrinter; printers = $results }",
         "$out | ConvertTo-Json -Depth 4 -Compress"
-    ].join("\n");
+    ].join("\r\n");
 
     runPowerShell(ps, function (stdout, stderr) {
         try {
@@ -158,7 +135,7 @@ function addPrinter(uncPath, scope, reqId) {
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
-        ].join("\n");
+        ].join("\r\n");
     } else {
         ps = [
             "$ErrorActionPreference = 'Stop'",
@@ -177,7 +154,7 @@ function addPrinter(uncPath, scope, reqId) {
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
-        ].join("\n");
+        ].join("\r\n");
     }
 
     runPowerShell(ps, function (stdout, stderr) {
@@ -211,7 +188,7 @@ function removePrinter(printerName, scope, reqId) {
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
-        ].join("\n");
+        ].join("\r\n");
     } else {
         ps = [
             "$ErrorActionPreference = 'Stop'",
@@ -228,7 +205,7 @@ function removePrinter(printerName, scope, reqId) {
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
-        ].join("\n");
+        ].join("\r\n");
     }
 
     runPowerShell(ps, function (stdout, stderr) {
@@ -260,7 +237,7 @@ function setDefaultPrinter(printerName, reqId) {
         "} catch {",
         "  Write-Output ('ERR:' + $_.Exception.Message)",
         "}"
-    ].join("\n");
+    ].join("\r\n");
 
     runPowerShell(ps, function (stdout, stderr) {
         parseActionOutput(stdout, stderr, reqId);
