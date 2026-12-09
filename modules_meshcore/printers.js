@@ -5,40 +5,56 @@ var child_process = require('child_process');
 
 function consoleaction(args, rights, sessionid, parent) {
     mesh = parent;
+    var reqId = args.reqId || '';
+
     if (process.platform !== 'win32') {
-        sendResponse(args.method === 'getPrinters' ? 'printersResult' : 'addPrinterResult', sessionid, { error: 'Windows OS only.' });
+        sendResponse(args.method === 'getPrinters' ? 'printersResult' : 'addPrinterResult', reqId, { error: 'Windows OS only.' });
         return;
     }
 
     if (args.method === 'getPrinters') {
-        getPrinters(sessionid);
+        getPrinters(reqId);
     } else if (args.method === 'addPrinter') {
-        addPrinter(args.uncPath, args.scope, sessionid);
+        addPrinter(args.uncPath, args.scope, reqId);
     }
 }
 
-function runPowerShell(psScript, callback) {
-    var encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    var child = child_process.execFile(
-        process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]
-    );
-
-    var stdout = '';
-    var stderr = '';
-    child.stdout.on('data', function (chunk) { stdout += chunk.toString(); });
-    child.stderr.on('data', function (chunk) { stderr += chunk.toString(); });
-    child.on('exit', function () {
-        callback(stdout.trim(), stderr.trim());
-    });
+// Duktape-safe UTF-16LE to Base64 encoder for PowerShell -EncodedCommand
+function toBase64Utf16LE(str) {
+    var buf = Buffer.alloc(str.length * 2);
+    for (var i = 0; i < str.length; i++) {
+        var code = str.charCodeAt(i);
+        buf[i * 2] = code & 0xff;
+        buf[i * 2 + 1] = (code >> 8) & 0xff;
+    }
+    return buf.toString('base64');
 }
 
-function getPrinters(sessionid) {
+function runPowerShell(psScript, callback) {
+    try {
+        var encoded = toBase64Utf16LE(psScript);
+        var child = child_process.execFile(
+            process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]
+        );
+
+        var stdout = '';
+        var stderr = '';
+        child.stdout.on('data', function (chunk) { stdout += chunk.toString(); });
+        child.stderr.on('data', function (chunk) { stderr += chunk.toString(); });
+        child.on('exit', function () {
+            callback(stdout.trim(), stderr.trim());
+        });
+    } catch (e) {
+        callback('', 'Exec error: ' + e.message);
+    }
+}
+
+function getPrinters(reqId) {
     var ps = [
         "$ErrorActionPreference = 'SilentlyContinue'",
         "$results = @()",
         "$seen = @{}",
-        // 1. Get Local & Per-Machine Printers
         "Get-Printer | ForEach-Object {",
         "  $key = $_.Name.ToLower()",
         "  if (-not $seen.ContainsKey($key)) {",
@@ -46,7 +62,6 @@ function getPrinters(sessionid) {
         "    $results += [PSCustomObject]@{ name = $_.Name; scope = 'All Users'; port = $_.PortName; driver = $_.DriverName }",
         "  }",
         "}",
-        // 2. Check Per-Machine Network Connections in HKLM
         "$hklmPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Connections'",
         "if (Test-Path $hklmPath) {",
         "  Get-ChildItem $hklmPath | ForEach-Object {",
@@ -58,7 +73,6 @@ function getPrinters(sessionid) {
         "    }",
         "  }",
         "}",
-        // 3. Detect Currently Logged-in User & Per-User Printers
         "$loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
         "if ($loggedUser) {",
         "  try {",
@@ -80,31 +94,28 @@ function getPrinters(sessionid) {
     runPowerShell(ps, function (stdout, stderr) {
         try {
             var parsed = JSON.parse(stdout);
-            // Ensure printers is always an array
             if (parsed.printers && !Array.isArray(parsed.printers)) {
                 parsed.printers = [parsed.printers];
             }
-            sendResponse('printersResult', sessionid, { data: parsed });
+            sendResponse('printersResult', reqId, { data: parsed });
         } catch (e) {
-            sendResponse('printersResult', sessionid, { error: 'Failed to parse printer list. ' + (stderr || e.message) });
+            sendResponse('printersResult', reqId, { error: 'Failed to parse printer list. ' + (stderr || e.message) });
         }
     });
 }
 
-function addPrinter(uncPath, scope, sessionid) {
-    // Strict sanitization to prevent command injection
+function addPrinter(uncPath, scope, reqId) {
     if (!uncPath || !/^\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+$/.test(uncPath)) {
-        sendResponse('addPrinterResult', sessionid, { error: 'Invalid UNC path format.' });
+        sendResponse('addPrinterResult', reqId, { error: 'Invalid UNC path format.' });
         return;
     }
 
     var ps = '';
     if (scope === 'machine') {
-        // Add Per-Machine (All Users) and restart Spooler so it appears immediately
         ps = [
             "$ErrorActionPreference = 'Stop'",
             "try {",
-            "  $p = Start-Process -FilePath 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry /ga /n\"" + uncPath + "\" /q' -Wait -PassThru",
+            "  Start-Process -FilePath 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry /ga /n\"" + uncPath + "\" /q' -Wait -PassThru | Out-Null",
             "  Restart-Service -Name Spooler -Force",
             "  Write-Output 'OK:Printer added for All Users (Per-Machine).'",
             "} catch {",
@@ -112,7 +123,6 @@ function addPrinter(uncPath, scope, sessionid) {
             "}"
         ].join("\n");
     } else {
-        // Add Per-User (Current Logged-in User) via a temporary Interactive Scheduled Task
         ps = [
             "$ErrorActionPreference = 'Stop'",
             "try {",
@@ -134,20 +144,20 @@ function addPrinter(uncPath, scope, sessionid) {
 
     runPowerShell(ps, function (stdout, stderr) {
         if (stdout.indexOf('OK:') === 0) {
-            sendResponse('addPrinterResult', sessionid, { message: stdout.substring(3) });
+            sendResponse('addPrinterResult', reqId, { message: stdout.substring(3) });
         } else if (stdout.indexOf('ERR:') === 0) {
-            sendResponse('addPrinterResult', sessionid, { error: stdout.substring(4) });
+            sendResponse('addPrinterResult', reqId, { error: stdout.substring(4) });
         } else {
-            sendResponse('addPrinterResult', sessionid, { error: stderr || stdout || 'Unexpected error adding printer.' });
+            sendResponse('addPrinterResult', reqId, { error: stderr || stdout || 'Unexpected error adding printer.' });
         }
     });
 }
 
-function sendResponse(actionName, sessionid, payload) {
+function sendResponse(actionName, reqId, payload) {
     payload.action = 'plugin';
     payload.plugin = 'printers';
     payload.pluginaction = actionName;
-    payload.sessionid = sessionid;
+    payload.reqId = reqId;
     mesh.SendCommand(payload);
 }
 
