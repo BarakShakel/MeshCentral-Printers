@@ -4,6 +4,7 @@ module.exports.printers = function (parent) {
     var obj = {};
     obj.parent = parent;
     obj.meshServer = parent.parent;
+    var pendingRequests = {};
 
     obj.exports = [
         'onDeviceRefreshEnd',
@@ -42,7 +43,6 @@ module.exports.printers = function (parent) {
         if (!container) return;
 
         var nodeId = (typeof currentNode !== 'undefined' && currentNode) ? currentNode._id : '';
-        // Prevent re-rendering and wiping user input on background refreshes for the same device
         if (document.getElementById('printerUncInput') && container.getAttribute('data-nodeid') === nodeId) {
             return;
         }
@@ -61,7 +61,6 @@ module.exports.printers = function (parent) {
                     '<button type="button" onclick="pluginHandler.printers.refreshPrinters()" style="background:#007bff; color:white; border:none; padding:8px 16px; border-radius:4px; cursor:pointer; font-weight:bold;">Refresh Printers</button>' +
                 '</div>' +
 
-                // Add Printer Card
                 '<div style="background:' + cardBg + '; border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; margin-bottom:20px;">' +
                     '<h4 style="margin-top:0; margin-bottom:10px;">Add Network Printer</h4>' +
                     '<div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">' +
@@ -75,13 +74,11 @@ module.exports.printers = function (parent) {
                     '<div id="printerActionStatus" style="margin-top:10px; font-size:13px;"></div>' +
                 '</div>' +
 
-                // Installed Printers List
                 '<div id="printersListArea" style="border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; background:' + cardBg + ';">' +
                     '<div style="opacity:0.7;">Click "Refresh Printers" to load installed printers from this endpoint.</div>' +
                 '</div>' +
             '</div>';
 
-        // Automatically fetch printers if the device is online
         if (typeof currentNode !== 'undefined' && currentNode && (currentNode.conn & 1)) {
             pluginHandler.printers.refreshPrinters();
         }
@@ -206,50 +203,57 @@ module.exports.printers = function (parent) {
     obj.serveraction = function (command, myparent, grandparent) {
         if (command.plugin !== 'printers') return;
 
-        var sessionid = command.sessionid;
-        if (!sessionid) {
-            try { sessionid = myparent.ws.sessionId; } catch (e) {}
-        }
-
         // Forward UI requests to the MeshAgent
         if (command.pluginaction === 'getPrinters' || command.pluginaction === 'addPrinter') {
             var agent = obj.meshServer.webserver.wsagents[command.nodeid];
+            var targetMethod = (command.pluginaction === 'getPrinters') ? 'onPrintersData' : 'onAddPrinterResult';
+
             if (!agent) {
-                sendToClient(sessionid, command.pluginaction === 'getPrinters' ? 'onPrintersData' : 'onAddPrinterResult', { error: 'Agent is offline.' });
+                try {
+                    myparent.send(JSON.stringify({
+                        action: 'plugin',
+                        plugin: 'printers',
+                        method: targetMethod,
+                        error: 'Agent is offline.'
+                    }));
+                } catch (e) {}
                 return;
             }
+
+            var reqId = 'req_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+            pendingRequests[reqId] = myparent;
+            setTimeout(function () { delete pendingRequests[reqId]; }, 60000);
+
             agent.send(JSON.stringify({
                 action: 'plugin',
                 plugin: 'printers',
                 method: command.pluginaction,
-                sessionid: sessionid,
+                reqId: reqId,
                 uncPath: command.uncPath || '',
                 scope: command.scope || 'machine'
             }));
         }
 
-        // Route Agent responses back to the requesting Admin browser
-        if (command.pluginaction === 'printersResult') {
-            sendToClient(sessionid, 'onPrintersData', { data: command.data, error: command.error });
-        }
-
-        if (command.pluginaction === 'addPrinterResult') {
-            sendToClient(sessionid, 'onAddPrinterResult', { message: command.message, error: command.error });
-        }
-    };
-
-    function sendToClient(targetSessionid, method, payload) {
-        if (targetSessionid && obj.meshServer.webserver.wssessions2 && obj.meshServer.webserver.wssessions2[targetSessionid]) {
-            try {
-                payload.action = 'plugin';
-                payload.plugin = 'printers';
-                payload.method = method;
-                obj.meshServer.webserver.wssessions2[targetSessionid].send(JSON.stringify(payload));
-            } catch (e) {
-                console.log('Printers plugin routing error:', e);
+        // Route Agent responses directly back to the requesting Admin client
+        if (command.pluginaction === 'printersResult' || command.pluginaction === 'addPrinterResult') {
+            var client = pendingRequests[command.reqId];
+            if (client) {
+                delete pendingRequests[command.reqId];
+                try {
+                    client.send(JSON.stringify({
+                        action: 'plugin',
+                        plugin: 'printers',
+                        method: command.pluginaction === 'printersResult' ? 'onPrintersData' : 'onAddPrinterResult',
+                        data: command.data,
+                        message: command.message,
+                        error: command.error
+                    }));
+                } catch (e) {
+                    console.log('Printers plugin reply error:', e);
+                }
             }
         }
-    }
+    };
 
     return obj;
 };
