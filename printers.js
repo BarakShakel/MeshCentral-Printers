@@ -31,8 +31,22 @@ module.exports.printers = function (parent) {
     };
 
     obj.onDeviceRefreshEnd = function () {
+        if (typeof pluginHandler !== 'undefined' && pluginHandler.registerPluginTab) {
+            pluginHandler.registerPluginTab({
+                tabTitle: 'Printers',
+                tabId: 'pluginPrinters'
+            });
+        }
+
         var container = document.getElementById('pluginPrinters');
         if (!container) return;
+
+        var nodeId = (typeof currentNode !== 'undefined' && currentNode) ? currentNode._id : '';
+        // Prevent re-rendering and wiping user input on background refreshes for the same device
+        if (document.getElementById('printerUncInput') && container.getAttribute('data-nodeid') === nodeId) {
+            return;
+        }
+        container.setAttribute('data-nodeid', nodeId);
 
         var isDark = document.body.classList.contains('dark-mode');
         var cardBg = isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa';
