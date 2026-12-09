@@ -200,8 +200,23 @@ module.exports.printers = function (parent) {
     // Part 2: Server-Side Code (Message Routing)
     // ==========================================
 
+    function sendToBrowser(client, payload) {
+        if (!client) return;
+        var data = JSON.stringify(payload);
+        try {
+            if (client.ws && typeof client.ws.send === 'function') {
+                client.ws.send(data);
+            } else if (typeof client.send === 'function') {
+                client.send(data);
+            }
+        } catch (e) {
+            console.log('[Printers] sendToBrowser error:', e);
+        }
+    }
+
     obj.serveraction = function (command, myparent, grandparent) {
         if (command.plugin !== 'printers') return;
+        console.log('[Printers] serveraction:', command.pluginaction, 'nodeid:', command.nodeid || 'none');
 
         // Forward UI requests to the MeshAgent
         if (command.pluginaction === 'getPrinters' || command.pluginaction === 'addPrinter') {
@@ -209,14 +224,13 @@ module.exports.printers = function (parent) {
             var targetMethod = (command.pluginaction === 'getPrinters') ? 'onPrintersData' : 'onAddPrinterResult';
 
             if (!agent) {
-                try {
-                    myparent.send(JSON.stringify({
-                        action: 'plugin',
-                        plugin: 'printers',
-                        method: targetMethod,
-                        error: 'Agent is offline.'
-                    }));
-                } catch (e) {}
+                console.log('[Printers] Agent not found in wsagents for:', command.nodeid);
+                sendToBrowser(myparent, {
+                    action: 'plugin',
+                    plugin: 'printers',
+                    method: targetMethod,
+                    error: 'Agent is offline.'
+                });
                 return;
             }
 
@@ -224,6 +238,7 @@ module.exports.printers = function (parent) {
             pendingRequests[reqId] = myparent;
             setTimeout(function () { delete pendingRequests[reqId]; }, 60000);
 
+            console.log('[Printers] Forwarding to agent, reqId:', reqId);
             agent.send(JSON.stringify({
                 action: 'plugin',
                 plugin: 'printers',
@@ -236,21 +251,20 @@ module.exports.printers = function (parent) {
 
         // Route Agent responses directly back to the requesting Admin client
         if (command.pluginaction === 'printersResult' || command.pluginaction === 'addPrinterResult') {
+            console.log('[Printers] Received result from agent, reqId:', command.reqId, 'error:', command.error || 'none');
             var client = pendingRequests[command.reqId];
             if (client) {
                 delete pendingRequests[command.reqId];
-                try {
-                    client.send(JSON.stringify({
-                        action: 'plugin',
-                        plugin: 'printers',
-                        method: command.pluginaction === 'printersResult' ? 'onPrintersData' : 'onAddPrinterResult',
-                        data: command.data,
-                        message: command.message,
-                        error: command.error
-                    }));
-                } catch (e) {
-                    console.log('Printers plugin reply error:', e);
-                }
+                sendToBrowser(client, {
+                    action: 'plugin',
+                    plugin: 'printers',
+                    method: command.pluginaction === 'printersResult' ? 'onPrintersData' : 'onAddPrinterResult',
+                    data: command.data,
+                    message: command.message,
+                    error: command.error
+                });
+            } else {
+                console.log('[Printers] No pending client found for reqId:', command.reqId);
             }
         }
     };
