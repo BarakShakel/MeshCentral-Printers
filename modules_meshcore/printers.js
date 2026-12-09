@@ -24,15 +24,28 @@ function consoleaction(args, rights, sessionid, parent) {
     }
 }
 
-// Duktape-safe UTF-16LE to Base64 encoder for PowerShell -EncodedCommand
+// Pure JS UTF-16LE to Base64 encoder (100% Duktape-safe, no Buffer dependency)
 function toBase64Utf16LE(str) {
-    var buf = Buffer.alloc(str.length * 2);
+    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    var bytes = [];
     for (var i = 0; i < str.length; i++) {
         var code = str.charCodeAt(i);
-        buf[i * 2] = code & 0xff;
-        buf[i * 2 + 1] = (code >> 8) & 0xff;
+        bytes.push(code & 0xff);
+        bytes.push((code >> 8) & 0xff);
     }
-    return buf.toString('base64');
+    var out = '';
+    for (var j = 0; j < bytes.length; j += 3) {
+        var b1 = bytes[j];
+        var b2 = (j + 1 < bytes.length) ? bytes[j + 1] : 0;
+        var b3 = (j + 2 < bytes.length) ? bytes[j + 2] : 0;
+        var triplet = (b1 << 16) | (b2 << 8) | b3;
+
+        out += chars[(triplet >> 18) & 0x3f];
+        out += chars[(triplet >> 12) & 0x3f];
+        out += (j + 1 < bytes.length) ? chars[(triplet >> 6) & 0x3f] : '=';
+        out += (j + 2 < bytes.length) ? chars[triplet & 0x3f] : '=';
+    }
+    return out;
 }
 
 function psEscape(str) {
@@ -66,46 +79,46 @@ function getPrinters(reqId) {
         "$seen = @{}",
         "$loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
         "$defaultPrinter = ''",
-        "$sid =$null",
+        "$sid = $null",
         "if ($loggedUser) {",
         "  try {",
         "    $nt = New-Object System.Security.Principal.NTAccount($loggedUser)",
-        "    $sid =$nt.Translate([System.Security.Principal.SecurityIdentifier]).Value",
-        "    $devVal = (Get-ItemProperty -Path ('Registry::HKEY_USERS\\' +$sid + '\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows') -Name 'Device').Device",
+        "    $sid = $nt.Translate([System.Security.Principal.SecurityIdentifier]).Value",
+        "    $devVal = (Get-ItemProperty -Path ('Registry::HKEY_USERS\\' + $sid + '\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows') -Name 'Device').Device",
         "    if ($devVal) { $defaultPrinter = ($devVal -split ',')[0].Trim() }",
         "  } catch {}",
         "}",
         "Get-Printer | ForEach-Object {",
-        "  $key =$_.Name.ToLower()",
+        "  $key = $_.Name.ToLower()",
         "  if (-not $seen.ContainsKey($key)) {",
-        "    $seen[$key] =$true",
-        "    $isDef = ($defaultPrinter -ne '' -and $_.Name.ToLower() -eq$defaultPrinter.ToLower())",
-        "    $results += [PSCustomObject]@{ name = $_.Name; scope = 'All Users'; port =$_.PortName; driver = $_.DriverName; isDefault =$isDef }",
+        "    $seen[$key] = $true",
+        "    $isDef = ($defaultPrinter -ne '' -and $_.Name.ToLower() -eq $defaultPrinter.ToLower())",
+        "    $results += [PSCustomObject]@{ name = $_.Name; scope = 'All Users'; port = $_.PortName; driver = $_.DriverName; isDefault = $isDef }",
         "  }",
         "}",
         "$hklmPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Connections'",
         "if (Test-Path $hklmPath) {",
         "  Get-ChildItem $hklmPath | ForEach-Object {",
-        "    $pName =$_.PSChildName -replace ',', '\\'",
-        "    $key =$pName.ToLower()",
+        "    $pName = $_.PSChildName -replace ',', '\\'",
+        "    $key = $pName.ToLower()",
         "    if (-not $seen.ContainsKey($key)) {",
-        "      $seen[$key] =$true",
-        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq$defaultPrinter.ToLower())",
-        "      $results += [PSCustomObject]@{ name = $pName; scope = 'All Users'; port = 'Network (Per-Machine)'; driver = 'Print Server'; isDefault =$isDef }",
+        "      $seen[$key] = $true",
+        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq $defaultPrinter.ToLower())",
+        "      $results += [PSCustomObject]@{ name = $pName; scope = 'All Users'; port = 'Network (Per-Machine)'; driver = 'Print Server'; isDefault = $isDef }",
         "    }",
         "  }",
         "}",
         "if ($sid) {",
-        "  $hkuPath = 'Registry::HKEY_USERS\\' +$sid + '\\Printers\\Connections'",
+        "  $hkuPath = 'Registry::HKEY_USERS\\' + $sid + '\\Printers\\Connections'",
         "  if (Test-Path $hkuPath) {",
         "    Get-ChildItem $hkuPath | ForEach-Object {",
-        "      $pName =$_.PSChildName -replace ',', '\\'",
-        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq$defaultPrinter.ToLower())",
-        "      $results += [PSCustomObject]@{ name = $pName; scope = 'Current User'; port = 'Network (Per-User)'; driver = 'Print Server'; isDefault =$isDef }",
+        "      $pName = $_.PSChildName -replace ',', '\\'",
+        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq $defaultPrinter.ToLower())",
+        "      $results += [PSCustomObject]@{ name = $pName; scope = 'Current User'; port = 'Network (Per-User)'; driver = 'Print Server'; isDefault = $isDef }",
         "    }",
         "  }",
         "}",
-        "$out = [PSCustomObject]@{ loggedInUser =$(if ($loggedUser) {$loggedUser } else { 'None' }); defaultPrinter = $defaultPrinter; printers =$results }",
+        "$out = [PSCustomObject]@{ loggedInUser = $(if ($loggedUser) { $loggedUser } else { 'None' }); defaultPrinter = $defaultPrinter; printers = $results }",
         "$out | ConvertTo-Json -Depth 4 -Compress"
     ].join("\n");
 
@@ -152,12 +165,12 @@ function addPrinter(uncPath, scope, reqId) {
             "  if (-not $loggedUser) { throw 'No user is currently logged in.' }",
             "  $taskName = 'MeshAddPrinter_' + [guid]::NewGuid().ToString().Substring(0,8)",
             "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument ('printui.dll,PrintUIEntry /in /n\"' + $unc + '\" /q')",
-            "  $principal = New-ScheduledTaskPrincipal -UserId$loggedUser -LogonType Interactive",
-            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal$principal -Force | Out-Null",
+            "  $principal = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive",
+            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null",
             "  Start-ScheduledTask -TaskName $taskName",
             "  Start-Sleep -Seconds 6",
             "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue",
-            "  Write-Output ('OK:Printer ' + $unc + ' added for ' +$loggedUser + '.')",
+            "  Write-Output ('OK:Printer ' + $unc + ' added for ' + $loggedUser + '.')",
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
@@ -186,12 +199,12 @@ function removePrinter(printerName, scope, reqId) {
             "  if (-not $loggedUser) { throw 'No user is currently logged in.' }",
             "  $taskName = 'MeshDelPrinter_' + [guid]::NewGuid().ToString().Substring(0,8)",
             "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument ('printui.dll,PrintUIEntry /dn /n\"' + $pName + '\" /q')",
-            "  $principal = New-ScheduledTaskPrincipal -UserId$loggedUser -LogonType Interactive",
-            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal$principal -Force | Out-Null",
+            "  $principal = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive",
+            "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null",
             "  Start-ScheduledTask -TaskName $taskName",
             "  Start-Sleep -Seconds 4",
             "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue",
-            "  Write-Output ('OK:Removed printer ' + $pName + ' for ' +$loggedUser + '.')",
+            "  Write-Output ('OK:Removed printer ' + $pName + ' for ' + $loggedUser + '.')",
             "} catch {",
             "  Write-Output ('ERR:' + $_.Exception.Message)",
             "}"
@@ -235,12 +248,12 @@ function setDefaultPrinter(printerName, reqId) {
         "  if (-not $loggedUser) { throw 'No user is currently logged in. Default printer is per-user.' }",
         "  $taskName = 'MeshDefPrinter_' + [guid]::NewGuid().ToString().Substring(0,8)",
         "  $action = New-ScheduledTaskAction -Execute 'rundll32.exe' -Argument ('printui.dll,PrintUIEntry /y /n\"' + $pName + '\"')",
-        "  $principal = New-ScheduledTaskPrincipal -UserId$loggedUser -LogonType Interactive",
-        "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal$principal -Force | Out-Null",
+        "  $principal = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive",
+        "  Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null",
         "  Start-ScheduledTask -TaskName $taskName",
         "  Start-Sleep -Seconds 3",
         "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue",
-        "  Write-Output ('OK:Default printer set to ' + $pName + ' for ' +$loggedUser + '.')",
+        "  Write-Output ('OK:Default printer set to ' + $pName + ' for ' + $loggedUser + '.')",
         "} catch {",
         "  Write-Output ('ERR:' + $_.Exception.Message)",
         "}"
