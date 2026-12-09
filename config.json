@@ -1,7 +1,7 @@
 {
   "name": "Printer Manager",
   "shortName": "printers",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Barak Shakel",
   "description": "View installed printers (distinguishing Per-User vs All-Users) and deploy network printers from a print server.",
   "hasAdminPanel": false,
