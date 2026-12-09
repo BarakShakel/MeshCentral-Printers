@@ -3,7 +3,7 @@
   "shortName": "printers",
   "version": "1.0.8",
   "author": "Barak Shakel",
-  "description": "View installed printers (distinguishing Per-User vs All-Users) and deploy network printers from a print server.",
+  "description": "View, add, remove, and set default printers on Windows endpoints.",
   "hasAdminPanel": false,
   "hasServer": true,
   "hasWebUI": true,
