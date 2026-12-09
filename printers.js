@@ -11,8 +11,10 @@ module.exports.printers = function (parent) {
         'registerPluginTab',
         'refreshPrinters',
         'addPrinter',
+        'removePrinter',
+        'setDefaultPrinter',
         'onPrintersData',
-        'onAddPrinterResult',
+        'onActionResult',
         'esc'
     ];
 
@@ -42,6 +44,10 @@ module.exports.printers = function (parent) {
         var container = document.getElementById('pluginPrinters');
         if (!container) return;
 
+        // Ensure the tab container itself allows scrolling
+        container.style.overflowY = 'auto';
+        container.style.maxHeight = 'calc(100vh - 150px)';
+
         var nodeId = (typeof currentNode !== 'undefined' && currentNode) ? currentNode._id : '';
         if (document.getElementById('printerUncInput') && container.getAttribute('data-nodeid') === nodeId) {
             return;
@@ -55,7 +61,7 @@ module.exports.printers = function (parent) {
         var textColor = isDark ? '#eee' : '#333';
 
         container.innerHTML =
-            '<div style="padding:15px; font-family:Arial, sans-serif; color:' + textColor + ';">' +
+            '<div style="padding:15px; padding-bottom:40px; font-family:Arial, sans-serif; color:' + textColor + '; box-sizing:border-box;">' +
                 '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">' +
                     '<h3 style="margin:0;">Printer Manager</h3>' +
                     '<button type="button" onclick="pluginHandler.printers.refreshPrinters()" style="background:#007bff; color:white; border:none; padding:8px 16px; border-radius:4px; cursor:pointer; font-weight:bold;">Refresh Printers</button>' +
@@ -74,7 +80,7 @@ module.exports.printers = function (parent) {
                     '<div id="printerActionStatus" style="margin-top:10px; font-size:13px;"></div>' +
                 '</div>' +
 
-                '<div id="printersListArea" style="border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; background:' + cardBg + ';">' +
+                '<div id="printersListArea" style="border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; background:' + cardBg + '; overflow-x:auto;">' +
                     '<div style="opacity:0.7;">Click "Refresh Printers" to load installed printers from this endpoint.</div>' +
                 '</div>' +
             '</div>';
@@ -130,6 +136,49 @@ module.exports.printers = function (parent) {
         }
     };
 
+    obj.setDefaultPrinter = function (index) {
+        var list = pluginHandler.printers._lastPrinters || [];
+        var p = list[index];
+        var statusDiv = document.getElementById('printerActionStatus');
+        if (!p || !statusDiv || typeof currentNode === 'undefined' || !currentNode) return;
+
+        statusDiv.innerHTML = '<span style="color:#007bff; font-weight:bold;">Setting default printer to ' + pluginHandler.printers.esc(p.name) + '...</span>';
+
+        var sender = (typeof meshserver !== 'undefined') ? meshserver : ((typeof server !== 'undefined') ? server : null);
+        if (sender) {
+            sender.send({
+                action: 'plugin',
+                plugin: 'printers',
+                pluginaction: 'setDefaultPrinter',
+                nodeid: currentNode._id,
+                printerName: p.name
+            });
+        }
+    };
+
+    obj.removePrinter = function (index) {
+        var list = pluginHandler.printers._lastPrinters || [];
+        var p = list[index];
+        var statusDiv = document.getElementById('printerActionStatus');
+        if (!p || !statusDiv || typeof currentNode === 'undefined' || !currentNode) return;
+
+        if (!confirm('Are you sure you want to remove "' + p.name + '" (' + p.scope + ')?')) return;
+
+        statusDiv.innerHTML = '<span style="color:#007bff; font-weight:bold;">Removing printer ' + pluginHandler.printers.esc(p.name) + '...</span>';
+
+        var sender = (typeof meshserver !== 'undefined') ? meshserver : ((typeof server !== 'undefined') ? server : null);
+        if (sender) {
+            sender.send({
+                action: 'plugin',
+                plugin: 'printers',
+                pluginaction: 'removePrinter',
+                nodeid: currentNode._id,
+                printerName: p.name,
+                scope: p.scope
+            });
+        }
+    };
+
     obj.onPrintersData = function (serverObj, msg) {
         var listArea = document.getElementById('printersListArea');
         if (!listArea) return;
@@ -142,6 +191,7 @@ module.exports.printers = function (parent) {
         var data = msg.data || {};
         var printers = data.printers || [];
         var loggedInUser = data.loggedInUser || 'None';
+        pluginHandler.printers._lastPrinters = printers;
 
         var isDark = document.body.classList.contains('dark-mode');
         var borderColor = isDark ? '#444' : '#ddd';
@@ -161,17 +211,25 @@ module.exports.printers = function (parent) {
                         '<th style="padding:8px;">Scope</th>' +
                         '<th style="padding:8px;">Port / Path</th>' +
                         '<th style="padding:8px;">Driver</th>' +
+                        '<th style="padding:8px; text-align:right;">Actions</th>' +
                     '</tr>' +
                 '</thead><tbody>';
 
         for (var i = 0; i < printers.length; i++) {
             var p = printers[i];
             var badgeBg = (p.scope === 'All Users') ? '#28a745' : '#fd7e14';
+            var defaultBadge = p.isDefault ? ' <span style="background:#007bff; color:white; padding:2px 7px; border-radius:10px; font-size:10px; font-weight:bold; margin-left:6px;">Default</span>' : '';
+            var setDefBtn = p.isDefault
+                ? ''
+                : '<button type="button" onclick="pluginHandler.printers.setDefaultPrinter(' + i + ')" style="background:#17a2b8; color:white; border:none; padding:4px 9px; border-radius:4px; cursor:pointer; font-size:11px; margin-right:6px;">Set Default</button>';
+            var removeBtn = '<button type="button" onclick="pluginHandler.printers.removePrinter(' + i + ')" style="background:#dc3545; color:white; border:none; padding:4px 9px; border-radius:4px; cursor:pointer; font-size:11px;">Remove</button>';
+
             html += '<tr style="border-bottom:1px solid ' + borderColor + ';">' +
-                        '<td style="padding:8px; font-weight:bold;">' + pluginHandler.printers.esc(p.name) + '</td>' +
+                        '<td style="padding:8px; font-weight:bold;">' + pluginHandler.printers.esc(p.name) + defaultBadge + '</td>' +
                         '<td style="padding:8px;"><span style="background:' + badgeBg + '; color:white; padding:3px 8px; border-radius:12px; font-size:11px; font-weight:bold;">' + pluginHandler.printers.esc(p.scope) + '</span></td>' +
                         '<td style="padding:8px;">' + pluginHandler.printers.esc(p.port || 'N/A') + '</td>' +
                         '<td style="padding:8px;">' + pluginHandler.printers.esc(p.driver || 'N/A') + '</td>' +
+                        '<td style="padding:8px; text-align:right; white-space:nowrap;">' + setDefBtn + removeBtn + '</td>' +
                     '</tr>';
         }
 
@@ -179,14 +237,14 @@ module.exports.printers = function (parent) {
         listArea.innerHTML = html;
     };
 
-    obj.onAddPrinterResult = function (serverObj, msg) {
+    obj.onActionResult = function (serverObj, msg) {
         var statusDiv = document.getElementById('printerActionStatus');
         if (!statusDiv) return;
 
         if (!msg || msg.error) {
             statusDiv.innerHTML = '<span style="color:#dc3545; font-weight:bold;">Failed: ' + pluginHandler.printers.esc(msg ? msg.error : 'Unknown error') + '</span>';
         } else {
-            statusDiv.innerHTML = '<span style="color:#28a745; font-weight:bold;">' + pluginHandler.printers.esc(msg.message || 'Printer added successfully!') + '</span>';
+            statusDiv.innerHTML = '<span style="color:#28a745; font-weight:bold;">' + pluginHandler.printers.esc(msg.message || 'Action completed successfully!') + '</span>';
             setTimeout(function () { pluginHandler.printers.refreshPrinters(); }, 1500);
         }
     };
@@ -216,15 +274,13 @@ module.exports.printers = function (parent) {
 
     obj.serveraction = function (command, myparent, grandparent) {
         if (command.plugin !== 'printers') return;
-        console.log('[Printers] serveraction:', command.pluginaction, 'nodeid:', command.nodeid || 'none');
 
-        // Forward UI requests to the MeshAgent
-        if (command.pluginaction === 'getPrinters' || command.pluginaction === 'addPrinter') {
+        var agentActions = ['getPrinters', 'addPrinter', 'removePrinter', 'setDefaultPrinter'];
+        if (agentActions.indexOf(command.pluginaction) !== -1) {
             var agent = obj.meshServer.webserver.wsagents[command.nodeid];
-            var targetMethod = (command.pluginaction === 'getPrinters') ? 'onPrintersData' : 'onAddPrinterResult';
+            var targetMethod = (command.pluginaction === 'getPrinters') ? 'onPrintersData' : 'onActionResult';
 
             if (!agent) {
-                console.log('[Printers] Agent not found in wsagents for:', command.nodeid);
                 sendToBrowser(myparent, {
                     action: 'plugin',
                     plugin: 'printers',
@@ -236,35 +292,31 @@ module.exports.printers = function (parent) {
 
             var reqId = 'req_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
             pendingRequests[reqId] = myparent;
-            setTimeout(function () { delete pendingRequests[reqId]; }, 60000);
+            setTimeout(function () { delete pendingRequests[reqId]; }, 120000);
 
-            console.log('[Printers] Forwarding to agent, reqId:', reqId);
             agent.send(JSON.stringify({
                 action: 'plugin',
                 plugin: 'printers',
                 method: command.pluginaction,
                 reqId: reqId,
                 uncPath: command.uncPath || '',
+                printerName: command.printerName || '',
                 scope: command.scope || 'machine'
             }));
         }
 
-        // Route Agent responses directly back to the requesting Admin client
-        if (command.pluginaction === 'printersResult' || command.pluginaction === 'addPrinterResult') {
-            console.log('[Printers] Received result from agent, reqId:', command.reqId, 'error:', command.error || 'none');
+        if (command.pluginaction === 'printersResult' || command.pluginaction === 'actionResult') {
             var client = pendingRequests[command.reqId];
             if (client) {
                 delete pendingRequests[command.reqId];
                 sendToBrowser(client, {
                     action: 'plugin',
                     plugin: 'printers',
-                    method: command.pluginaction === 'printersResult' ? 'onPrintersData' : 'onAddPrinterResult',
+                    method: (command.pluginaction === 'printersResult') ? 'onPrintersData' : 'onActionResult',
                     data: command.data,
                     message: command.message,
                     error: command.error
                 });
-            } else {
-                console.log('[Printers] No pending client found for reqId:', command.reqId);
             }
         }
     };
