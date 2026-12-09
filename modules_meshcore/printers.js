@@ -28,25 +28,38 @@ function psEscape(str) {
     return String(str || '').replace(/'/g, "''");
 }
 
-// Runs PowerShell purely in-memory via stdin (no temp files, no Base64 limits)
+// Duktape-verified in-memory PowerShell runner via stdin
 function runPowerShell(psScript, callback) {
     try {
         var psExe = process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
         var child = child_process.execFile(
             psExe,
-            ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-']
+            ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', '-']
         );
 
         var stdout = '';
         var stderr = '';
+        var finished = false;
+
+        var timer = setTimeout(function () {
+            if (finished) return;
+            finished = true;
+            try { child.kill(); } catch (e) {}
+            callback(stdout.trim(), 'PowerShell timeout. ' + stderr.trim());
+        }, 55000);
+
         child.stdout.on('data', function (chunk) { stdout += chunk.toString(); });
         child.stderr.on('data', function (chunk) { stderr += chunk.toString(); });
         child.on('exit', function () {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
             callback(stdout.trim(), stderr.trim());
         });
 
-        child.stdin.write(psScript + '\r\n');
-        child.stdin.end();
+        // Wrap in & { ... } and terminate with double CRLF + exit so PS multi-line parser never hangs on '>>'
+        var payload = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n& {\r\n' + psScript + '\r\n}\r\n\r\nexit\r\n';
+        child.stdin.write(payload);
     } catch (e) {
         callback('', 'Exec error: ' + e.message);
     }
@@ -57,6 +70,8 @@ function getPrinters(reqId) {
         "$ErrorActionPreference = 'SilentlyContinue'",
         "$results = @()",
         "$seen = @{}",
+        "$userMap = @{}",
+        "$machineMap = @{}",
         "$loggedUser = (Get-CimInstance Win32_ComputerSystem).UserName",
         "$defaultPrinter = ''",
         "$sid = $null",
@@ -68,24 +83,11 @@ function getPrinters(reqId) {
         "    if ($devVal) { $defaultPrinter = ($devVal -split ',')[0].Trim() }",
         "  } catch {}",
         "}",
-        "Get-Printer | ForEach-Object {",
-        "  $key = $_.Name.ToLower()",
-        "  if (-not $seen.ContainsKey($key)) {",
-        "    $seen[$key] = $true",
-        "    $isDef = ($defaultPrinter -ne '' -and $_.Name.ToLower() -eq $defaultPrinter.ToLower())",
-        "    $results += [PSCustomObject]@{ name = $_.Name; scope = 'All Users'; port = $_.PortName; driver = $_.DriverName; isDefault = $isDef }",
-        "  }",
-        "}",
         "$hklmPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Connections'",
         "if (Test-Path $hklmPath) {",
         "  Get-ChildItem $hklmPath | ForEach-Object {",
         "    $pName = $_.PSChildName -replace ',', '\\'",
-        "    $key = $pName.ToLower()",
-        "    if (-not $seen.ContainsKey($key)) {",
-        "      $seen[$key] = $true",
-        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq $defaultPrinter.ToLower())",
-        "      $results += [PSCustomObject]@{ name = $pName; scope = 'All Users'; port = 'Network (Per-Machine)'; driver = 'Print Server'; isDefault = $isDef }",
-        "    }",
+        "    $machineMap[$pName.ToLower()] = $pName",
         "  }",
         "}",
         "if ($sid) {",
@@ -93,9 +95,33 @@ function getPrinters(reqId) {
         "  if (Test-Path $hkuPath) {",
         "    Get-ChildItem $hkuPath | ForEach-Object {",
         "      $pName = $_.PSChildName -replace ',', '\\'",
-        "      $isDef = ($defaultPrinter -ne '' -and $pName.ToLower() -eq $defaultPrinter.ToLower())",
-        "      $results += [PSCustomObject]@{ name = $pName; scope = 'Current User'; port = 'Network (Per-User)'; driver = 'Print Server'; isDefault = $isDef }",
+        "      $userMap[$pName.ToLower()] = $pName",
         "    }",
+        "  }",
+        "}",
+        "Get-Printer | ForEach-Object {",
+        "  $key = $_.Name.ToLower()",
+        "  if (-not $seen.ContainsKey($key)) {",
+        "    $seen[$key] = $true",
+        "    $scope = if ($userMap.ContainsKey($key) -and -not $machineMap.ContainsKey($key)) { 'Current User' } else { 'All Users' }",
+        "    $isDef = ($defaultPrinter -ne '' -and $key -eq $defaultPrinter.ToLower())",
+        "    $results += [PSCustomObject]@{ name = $_.Name; scope = $scope; port = $_.PortName; driver = $_.DriverName; isDefault = $isDef }",
+        "  }",
+        "}",
+        "foreach ($key in $machineMap.Keys) {",
+        "  if (-not $seen.ContainsKey($key)) {",
+        "    $seen[$key] = $true",
+        "    $pName = $machineMap[$key]",
+        "    $isDef = ($defaultPrinter -ne '' -and $key -eq $defaultPrinter.ToLower())",
+        "    $results += [PSCustomObject]@{ name = $pName; scope = 'All Users'; port = 'Network (Per-Machine)'; driver = 'Print Server'; isDefault = $isDef }",
+        "  }",
+        "}",
+        "foreach ($key in $userMap.Keys) {",
+        "  if (-not $seen.ContainsKey($key)) {",
+        "    $seen[$key] = $true",
+        "    $pName = $userMap[$key]",
+        "    $isDef = ($defaultPrinter -ne '' -and $key -eq $defaultPrinter.ToLower())",
+        "    $results += [PSCustomObject]@{ name = $pName; scope = 'Current User'; port = 'Network (Per-User)'; driver = 'Print Server'; isDefault = $isDef }",
         "  }",
         "}",
         "$out = [PSCustomObject]@{ loggedInUser = $(if ($loggedUser) { $loggedUser } else { 'None' }); defaultPrinter = $defaultPrinter; printers = $results }",
@@ -104,6 +130,9 @@ function getPrinters(reqId) {
     ].join("\r\n");
 
     runPowerShell(ps, function (stdout, stderr) {
+        var parsed = null;
+        var parseErr = null;
+
         try {
             var startMarker = '###JSON_START###';
             var endMarker = '###JSON_END###';
@@ -113,14 +142,19 @@ function getPrinters(reqId) {
                 ? stdout.substring(sIdx + startMarker.length, eIdx).trim()
                 : stdout.trim();
 
-            var parsed = JSON.parse(jsonStr);
+            parsed = JSON.parse(jsonStr);
             if (parsed.printers && !Array.isArray(parsed.printers)) {
                 parsed.printers = [parsed.printers];
             }
-            sendResponse('printersResult', reqId, { data: parsed });
         } catch (e) {
+            parseErr = e;
+        }
+
+        if (parseErr) {
             var preview = stdout ? stdout.substring(0, 180) : '(empty stdout)';
-            sendResponse('printersResult', reqId, { error: 'Failed to parse printer list. ' + (stderr || e.message) + ' | Out: ' + preview });
+            sendResponse('printersResult', reqId, { error: 'Failed to parse printer list. ' + (stderr || parseErr.message) + ' | Out: ' + preview });
+        } else {
+            sendResponse('printersResult', reqId, { data: parsed });
         }
     });
 }
@@ -258,9 +292,9 @@ function parseActionOutput(stdout, stderr, reqId) {
     var okIdx = stdout.indexOf('OK:');
     var errIdx = stdout.indexOf('ERR:');
     if (okIdx !== -1) {
-        sendResponse('actionResult', reqId, { message: stdout.substring(okIdx + 3).trim() });
+        sendResponse('actionResult', reqId, { message: stdout.substring(okIdx + 3).trim().split('\n')[0].trim() });
     } else if (errIdx !== -1) {
-        sendResponse('actionResult', reqId, { error: stdout.substring(errIdx + 4).trim() });
+        sendResponse('actionResult', reqId, { error: stdout.substring(errIdx + 4).trim().split('\n')[0].trim() });
     } else {
         sendResponse('actionResult', reqId, { error: stderr || stdout || 'Unexpected error executing printer action.' });
     }
