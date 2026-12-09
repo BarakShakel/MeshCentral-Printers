@@ -1,0 +1,18 @@
+{
+  "name": "Printer Manager",
+  "shortName": "printers",
+  "version": "1.0.0",
+  "author": "Barak Shakel",
+  "description": "View installed printers (distinguishing Per-User vs All-Users) and deploy network printers from a print server.",
+  "hasAdminPanel": false,
+  "hasServer": true,
+  "hasWebUI": true,
+  "homepage": "https://github.com/BarakShakel/MeshCentral-Printers",
+  "configUrl": "https://raw.githubusercontent.com/BarakShakel/MeshCentral-Printers/main/config.json",
+  "downloadUrl": "https://github.com/BarakShakel/MeshCentral-Printers/archive/refs/heads/main.zip",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BarakShakel/MeshCentral-Printers.git"
+  },
+  "meshCentralCompat": ">=1.0.0"
+}

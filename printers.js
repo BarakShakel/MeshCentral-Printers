@@ -1,0 +1,250 @@
+"use strict";
+
+module.exports.printers = function (parent) {
+    var obj = {};
+    obj.parent = parent;
+    obj.meshServer = parent.parent;
+
+    obj.exports = [
+        'onDeviceRefreshEnd',
+        'registerPluginTab',
+        'onPluginTabLoad',
+        'refreshPrinters',
+        'addPrinter',
+        'onPrintersData',
+        'onAddPrinterResult',
+        'esc'
+    ];
+
+    obj.server_startup = function () {
+        console.log('Printer Manager plugin loaded on server.');
+    };
+
+    // ==========================================
+    // Part 1: Client-Side Code (Web UI)
+    // ==========================================
+
+    obj.registerPluginTab = function () {
+        return {
+            tabId: 'pluginPrinters',
+            tabTitle: 'Printers'
+        };
+    };
+
+    obj.onDeviceRefreshEnd = function () {
+        if (typeof pluginHandler !== 'undefined' && pluginHandler.registerPluginTab) {
+            pluginHandler.registerPluginTab({
+                tabTitle: 'Printers',
+                tabId: 'pluginPrinters'
+            });
+        }
+    };
+
+    obj.onPluginTabLoad = function () {
+        var container = document.getElementById('pluginPrinters');
+        if (!container) return;
+
+        var isDark = document.body.classList.contains('dark-mode');
+        var cardBg = isDark ? 'rgba(255,255,255,0.05)' : '#f8f9fa';
+        var borderColor = isDark ? '#444' : '#ddd';
+        var inputBg = isDark ? '#2a2a2a' : '#ffffff';
+        var textColor = isDark ? '#eee' : '#333';
+
+        container.innerHTML =
+            '<div style="padding:15px; font-family:Arial, sans-serif; color:' + textColor + ';">' +
+                '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">' +
+                    '<h3 style="margin:0;">Printer Manager</h3>' +
+                    '<button type="button" onclick="pluginHandler.printers.refreshPrinters()" style="background:#007bff; color:white; border:none; padding:8px 16px; border-radius:4px; cursor:pointer; font-weight:bold;">Refresh Printers</button>' +
+                '</div>' +
+
+                // Add Printer Card
+                '<div style="background:' + cardBg + '; border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; margin-bottom:20px;">' +
+                    '<h4 style="margin-top:0; margin-bottom:10px;">Add Network Printer</h4>' +
+                    '<div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">' +
+                        '<input type="text" id="printerUncInput" placeholder="\\\\srv-print\\PC10CMP1" style="flex:1; min-width:240px; padding:8px 10px; border:1px solid ' + borderColor + '; border-radius:4px; background:' + inputBg + '; color:' + textColor + ';">' +
+                        '<select id="printerScopeSelect" style="padding:8px 10px; border:1px solid ' + borderColor + '; border-radius:4px; background:' + inputBg + '; color:' + textColor + ';">' +
+                            '<option value="machine">All Users (Per-Machine)</option>' +
+                            '<option value="user">Current Logged-in User Only</option>' +
+                        '</select>' +
+                        '<button type="button" onclick="pluginHandler.printers.addPrinter()" style="background:#28a745; color:white; border:none; padding:8px 18px; border-radius:4px; cursor:pointer; font-weight:bold;">Add Printer</button>' +
+                    '</div>' +
+                    '<div id="printerActionStatus" style="margin-top:10px; font-size:13px;"></div>' +
+                '</div>' +
+
+                // Installed Printers List
+                '<div id="printersListArea" style="border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; background:' + cardBg + ';">' +
+                    '<div style="opacity:0.7;">Click "Refresh Printers" to load installed printers from this endpoint.</div>' +
+                '</div>' +
+            '</div>';
+
+        pluginHandler.printers.refreshPrinters();
+    };
+
+    obj.refreshPrinters = function () {
+        var listArea = document.getElementById('printersListArea');
+        if (!listArea || typeof currentNode === 'undefined' || !currentNode) return;
+
+        listArea.innerHTML = '<div style="font-weight:bold; opacity:0.8;">Loading printers from endpoint...</div>';
+
+        var sender = (typeof meshserver !== 'undefined') ? meshserver : ((typeof server !== 'undefined') ? server : null);
+        if (sender) {
+            sender.send({
+                action: 'plugin',
+                plugin: 'printers',
+                pluginaction: 'getPrinters',
+                nodeid: currentNode._id
+            });
+        }
+    };
+
+    obj.addPrinter = function () {
+        var uncInput = document.getElementById('printerUncInput');
+        var scopeSelect = document.getElementById('printerScopeSelect');
+        var statusDiv = document.getElementById('printerActionStatus');
+        if (!uncInput || !scopeSelect || !statusDiv || typeof currentNode === 'undefined' || !currentNode) return;
+
+        var uncPath = uncInput.value.trim();
+        var scope = scopeSelect.value;
+
+        // Basic UNC validation: \\server\share
+        if (!/^\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+$/.test(uncPath)) {
+            statusDiv.innerHTML = '<span style="color:#dc3545; font-weight:bold;">Invalid format. Please use \\\\ServerName\\PrinterShare (e.g. \\\\srv-print\\PC10CMP1).</span>';
+            return;
+        }
+
+        statusDiv.innerHTML = '<span style="color:#007bff; font-weight:bold;">Adding printer ' + pluginHandler.printers.esc(uncPath) + '... Please wait (pulling driver from print server).</span>';
+
+        var sender = (typeof meshserver !== 'undefined') ? meshserver : ((typeof server !== 'undefined') ? server : null);
+        if (sender) {
+            sender.send({
+                action: 'plugin',
+                plugin: 'printers',
+                pluginaction: 'addPrinter',
+                nodeid: currentNode._id,
+                uncPath: uncPath,
+                scope: scope
+            });
+        }
+    };
+
+    obj.onPrintersData = function (serverObj, msg) {
+        var listArea = document.getElementById('printersListArea');
+        if (!listArea) return;
+
+        if (!msg || msg.error) {
+            listArea.innerHTML = '<div style="color:#dc3545; font-weight:bold;">Error: ' + pluginHandler.printers.esc(msg ? msg.error : 'Unknown error') + '</div>';
+            return;
+        }
+
+        var data = msg.data || {};
+        var printers = data.printers || [];
+        var loggedInUser = data.loggedInUser || 'None';
+
+        var isDark = document.body.classList.contains('dark-mode');
+        var borderColor = isDark ? '#444' : '#ddd';
+
+        var html = '<div style="margin-bottom:12px; font-size:13px; opacity:0.85;"><strong>Currently Logged-in User:</strong> ' + pluginHandler.printers.esc(loggedInUser) + '</div>';
+
+        if (printers.length === 0) {
+            html += '<div style="opacity:0.7;">No printers found on this endpoint.</div>';
+            listArea.innerHTML = html;
+            return;
+        }
+
+        html += '<table style="width:100%; border-collapse:collapse; font-size:13px;">' +
+                '<thead>' +
+                    '<tr style="border-bottom:2px solid ' + borderColor + '; text-align:left;">' +
+                        '<th style="padding:8px;">Printer Name</th>' +
+                        '<th style="padding:8px;">Scope</th>' +
+                        '<th style="padding:8px;">Port / Path</th>' +
+                        '<th style="padding:8px;">Driver</th>' +
+                    '</tr>' +
+                '</thead><tbody>';
+
+        for (var i = 0; i < printers.length; i++) {
+            var p = printers[i];
+            var badgeBg = (p.scope === 'All Users') ? '#28a745' : '#fd7e14';
+            html += '<tr style="border-bottom:1px solid ' + borderColor + ';">' +
+                        '<td style="padding:8px; font-weight:bold;">' + pluginHandler.printers.esc(p.name) + '</td>' +
+                        '<td style="padding:8px;"><span style="background:' + badgeBg + '; color:white; padding:3px 8px; border-radius:12px; font-size:11px; font-weight:bold;">' + pluginHandler.printers.esc(p.scope) + '</span></td>' +
+                        '<td style="padding:8px;">' + pluginHandler.printers.esc(p.port || 'N/A') + '</td>' +
+                        '<td style="padding:8px;">' + pluginHandler.printers.esc(p.driver || 'N/A') + '</td>' +
+                    '</tr>';
+        }
+
+        html += '</tbody></table>';
+        listArea.innerHTML = html;
+    };
+
+    obj.onAddPrinterResult = function (serverObj, msg) {
+        var statusDiv = document.getElementById('printerActionStatus');
+        if (!statusDiv) return;
+
+        if (!msg || msg.error) {
+            statusDiv.innerHTML = '<span style="color:#dc3545; font-weight:bold;">Failed: ' + pluginHandler.printers.esc(msg ? msg.error : 'Unknown error') + '</span>';
+        } else {
+            statusDiv.innerHTML = '<span style="color:#28a745; font-weight:bold;">' + pluginHandler.printers.esc(msg.message || 'Printer added successfully!') + '</span>';
+            // Refresh the list automatically after adding
+            setTimeout(function () { pluginHandler.printers.refreshPrinters(); }, 1500);
+        }
+    };
+
+    obj.esc = function (s) {
+        if (s == null) return '';
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    };
+
+    // ==========================================
+    // Part 2: Server-Side Code (Message Routing)
+    // ==========================================
+
+    obj.serveraction = function (command, myparent, grandparent) {
+        if (command.plugin !== 'printers') return;
+
+        var sessionid = command.sessionid;
+        if (!sessionid) {
+            try { sessionid = myparent.ws.sessionId; } catch (e) {}
+        }
+
+        // Forward UI requests to the MeshAgent
+        if (command.pluginaction === 'getPrinters' || command.pluginaction === 'addPrinter') {
+            var agent = obj.meshServer.webserver.wsagents[command.nodeid];
+            if (!agent) {
+                sendToClient(sessionid, command.pluginaction === 'getPrinters' ? 'onPrintersData' : 'onAddPrinterResult', { error: 'Agent is offline.' });
+                return;
+            }
+            agent.send(JSON.stringify({
+                action: 'plugin',
+                plugin: 'printers',
+                method: command.pluginaction,
+                sessionid: sessionid,
+                uncPath: command.uncPath || '',
+                scope: command.scope || 'machine'
+            }));
+        }
+
+        // Route Agent responses back to the requesting Admin browser
+        if (command.pluginaction === 'printersResult') {
+            sendToClient(sessionid, 'onPrintersData', { data: command.data, error: command.error });
+        }
+
+        if (command.pluginaction === 'addPrinterResult') {
+            sendToClient(sessionid, 'onAddPrinterResult', { message: command.message, error: command.error });
+        }
+    };
+
+    function sendToClient(targetSessionid, method, payload) {
+        if (targetSessionid && obj.meshServer.webserver.wssessions2 && obj.meshServer.webserver.wssessions2[targetSessionid]) {
+            try {
+                payload.action = 'plugin';
+                payload.plugin = 'printers';
+                payload.method = method;
+                obj.meshServer.webserver.wssessions2[targetSessionid].send(JSON.stringify(payload));
+            } catch (e) {
+                console.log('Printers plugin routing error:', e);
+            }
+        }
+    }
+
+    return obj;
+};
