@@ -1,57 +1,75 @@
 # MeshCentral Printer Manager Plugin
 
-A real-time printer management plugin for MeshCentral that lets IT Administrators inspect installed printers and deploy network printers directly from a print server without interrupting the user.
+A lightweight, agent-native plugin for **MeshCentral** that enables administrators to view, add, remove, and manage default printers on Windows endpoints directly from the device's web interface—without interrupting the end user or requiring remote desktop sessions.
 
-## Features
+## ✨ Features
 
-* **Live Printer Inventory:** View all printers currently installed on a Windows endpoint.
-* **Scope Detection:** Clearly distinguishes between **All Users (Per-Machine)** printers and **Current User (Per-User)** network connections.
-* **Logged-in User Awareness:** Displays the currently active user on the endpoint.
-* **One-Click Network Printer Deployment:** Enter a UNC path (e.g., `\\srv-print\PC10CMP1`) to install a printer and automatically pull its driver from the print server.
-* **Flexible Deployment Scope:** Choose to install the printer for **All Users (Per-Machine)** or for the **Current Logged-in User Only**.
-* **Dark Mode Support:** Fully adapts to MeshCentral's native Light and Dark themes.
+* **Comprehensive Printer Discovery:** Lists both local/per-machine (`All Users`) and per-user (`Current User`) network printers with accurate scope detection and deduplication.
+* **Default Printer Management:** Automatically detects the active logged-in user's default printer (highlighted with a `Default` badge) and allows one-click switching via **Set Default**.
+* **Flexible Network Printer Deployment:** Add UNC network printers (e.g., `\\print-srv\PrinterShare`) either globally for **All Users (Per-Machine)** or exclusively for the **Current Logged-in User**.
+* **One-Click Printer Removal:** Cleanly removes local printers, global network printer connections, or user-specific mapped printers based on their scope.
+* **100% In-Memory Execution:** Runs PowerShell commands directly in memory via `stdin` through the MeshAgent (Duktape) engine—no temporary `.ps1` files written to disk and no Base64 command-length limitations.
+* **Responsive & Theme-Aware UI:** Adapts seamlessly to MeshCentral's Light and Dark modes with smooth vertical scrolling for endpoints with long printer lists.
 
-## Requirements
+---
 
-* **MeshCentral Server:** Version 1.0.0 or higher.
-* **Endpoints:**
-  * Windows OS (Windows 10 / Windows 11 / Windows Server 2016+).
-  * PowerShell 5.1 or newer.
-  * Network access to the target Print Server.
+## 📋 Requirements
 
-## Installation
+* **MeshCentral Server** with plugins enabled (`"plugins": { "enabled": true }` in `meshcentral-data/config.json`).
+* **Target Endpoints:** Windows OS (Windows 10 / 11 / Windows Server) running `MeshAgent`.
+* **Network Access:** Target endpoints must have network/SMB access to the specified Print Server when adding UNC network printers.
 
-1. Log in to your MeshCentral server as an Administrator.
-2. Navigate to **My Server** -> **Plugins**.
-3. Click **Download Plugin**.
-4. Paste the raw URL of the `config.json` file:
+---
 
-    https://raw.githubusercontent.com/BarakShakel/MeshCentral-Printers/main/config.json
+## 🚀 Installation
 
-5. Click **OK** to install and ensure the plugin is enabled.
-6. Restart the MeshCentral service on your server:
+### Option 1: Install via URL (GitHub)
+1. In MeshCentral, navigate to **My Server** -> **Plugins**.
+2. Click **Add Plugin** and paste your repository's `config.json` raw URL.
+3. Restart the MeshCentral service:
+   ```bash
+   sudo systemctl restart meshcentral****
 
-    systemctl restart meshcentral
+   Option 2: Manual Installation
+Create a folder named printers inside your meshcentral-data/plugins/ directory.
 
-7. Perform a hard refresh (`Ctrl+F5`) in your browser.
+Copy the plugin files using the following structure:
 
-## Usage
+meshcentral-data/plugins/printers/
+├── config.json
+├── printers.js
+├── README.md
+├── CHANGELOG.md
+└── modules_meshcore/
+    └── printers.js
 
-1. Open any online Windows device in MeshCentral.
-2. Click on the **Printers** tab.
-3. View installed printers and their scope (`All Users` vs `Current User`).
-4. To add a network printer, enter the UNC path (e.g., `\\srv-print\PC10CMP1`), select the desired scope, and click **Add Printer**.
 
-## Troubleshooting
+    Restart MeshCentral (sudo systemctl restart meshcentral).
 
-* **Tab is missing:** Make sure you restarted the MeshCentral service (`systemctl restart meshcentral`) and cleared browser cache (`Ctrl+F5`).
-* **Printers fail to load after an update:** Open the device's **Console** tab, run `clearcore`, wait for the agent to reconnect, and refresh the **Printers** tab.
-* **Driver blocked for Per-User install:** Ensure Windows *Point and Print Restrictions* GPO allows non-admin users to install drivers from your print server.
+Note after upgrading: If connected Windows agents do not immediately reflect agent-side updates, open the device's Console tab -> Agent Actions, run Clear the core, wait 3 seconds, and run Upload default server core.
 
-## License
+🛠️ Usage
+Select any online Windows device in MeshCentral.
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
+Open the Printers tab.
 
-## Acknowledgements
+View Installed Printers: The list loads automatically upon opening the tab (or click Refresh Printers). It displays the currently logged-in user, printer name, scope (All Users / Current User), port, driver, and Default status.
 
-Developed by Barak Shakel. Built upon the plugin architecture provided by the MeshCentral core team.
+Add a Network Printer:
+
+Enter the UNC path (e.g., \\srv-print\PR01).
+
+Choose the target scope: All Users (Per-Machine) or Current Logged-in User Only.
+
+Click Add Printer and wait for the driver installation confirmation.
+
+Set Default / Remove:
+
+Click Set Default next to any printer to assign it as the default printer for the currently logged-in user.
+
+Click Remove to uninstall/unmap the printer from the endpoint.
+
+⚙️ Technical Overview
+Per-Machine Operations (All Users): Executed directly under SYSTEM via rundll32 printui.dll,PrintUIEntry (/ga, /gd) and Remove-Printer, followed by a Print Spooler refresh when required.
+
+Per-User Operations (Current User & Set Default): Since MeshAgent runs as NT AUTHORITY\SYSTEM, user-context actions (/in, /dn, /y) are executed seamlessly in the active user's interactive session via an ephemeral Scheduled Task that self-deletes upon completion.
