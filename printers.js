@@ -8,7 +8,6 @@ module.exports.printers = function (parent) {
     obj.exports = [
         'onDeviceRefreshEnd',
         'registerPluginTab',
-        'onPluginTabLoad',
         'refreshPrinters',
         'addPrinter',
         'onPrintersData',
@@ -32,15 +31,6 @@ module.exports.printers = function (parent) {
     };
 
     obj.onDeviceRefreshEnd = function () {
-        if (typeof pluginHandler !== 'undefined' && pluginHandler.registerPluginTab) {
-            pluginHandler.registerPluginTab({
-                tabTitle: 'Printers',
-                tabId: 'pluginPrinters'
-            });
-        }
-    };
-
-    obj.onPluginTabLoad = function () {
         var container = document.getElementById('pluginPrinters');
         if (!container) return;
 
@@ -61,7 +51,7 @@ module.exports.printers = function (parent) {
                 '<div style="background:' + cardBg + '; border:1px solid ' + borderColor + '; border-radius:6px; padding:15px; margin-bottom:20px;">' +
                     '<h4 style="margin-top:0; margin-bottom:10px;">Add Network Printer</h4>' +
                     '<div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">' +
-                        '<input type="text" id="printerUncInput" placeholder="\\\\srv-print\\PC10CMP1" style="flex:1; min-width:240px; padding:8px 10px; border:1px solid ' + borderColor + '; border-radius:4px; background:' + inputBg + '; color:' + textColor + ';">' +
+                        '<input type="text" id="printerUncInput" placeholder="\\\\srv-print\\PC10CMP1" style="flex:1; min-width:240px; padding:8px 10px; border:1px solid ' + borderColor + '; border-radius:4px; background:' + inputBg + '; color:' + textColor + ';" onkeypress="event.stopPropagation();" onkeyup="event.stopPropagation();" onkeydown="event.stopPropagation();">' +
                         '<select id="printerScopeSelect" style="padding:8px 10px; border:1px solid ' + borderColor + '; border-radius:4px; background:' + inputBg + '; color:' + textColor + ';">' +
                             '<option value="machine">All Users (Per-Machine)</option>' +
                             '<option value="user">Current Logged-in User Only</option>' +
@@ -77,7 +67,10 @@ module.exports.printers = function (parent) {
                 '</div>' +
             '</div>';
 
-        pluginHandler.printers.refreshPrinters();
+        // Automatically fetch printers if the device is online
+        if (typeof currentNode !== 'undefined' && currentNode && (currentNode.conn & 1)) {
+            pluginHandler.printers.refreshPrinters();
+        }
     };
 
     obj.refreshPrinters = function () {
@@ -106,7 +99,6 @@ module.exports.printers = function (parent) {
         var uncPath = uncInput.value.trim();
         var scope = scopeSelect.value;
 
-        // Basic UNC validation: \\server\share
         if (!/^\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+$/.test(uncPath)) {
             statusDiv.innerHTML = '<span style="color:#dc3545; font-weight:bold;">Invalid format. Please use \\\\ServerName\\PrinterShare (e.g. \\\\srv-print\\PC10CMP1).</span>';
             return;
@@ -184,7 +176,6 @@ module.exports.printers = function (parent) {
             statusDiv.innerHTML = '<span style="color:#dc3545; font-weight:bold;">Failed: ' + pluginHandler.printers.esc(msg ? msg.error : 'Unknown error') + '</span>';
         } else {
             statusDiv.innerHTML = '<span style="color:#28a745; font-weight:bold;">' + pluginHandler.printers.esc(msg.message || 'Printer added successfully!') + '</span>';
-            // Refresh the list automatically after adding
             setTimeout(function () { pluginHandler.printers.refreshPrinters(); }, 1500);
         }
     };
