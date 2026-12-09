@@ -57,7 +57,7 @@ function runPowerShell(psScript, callback) {
         var encoded = toBase64Utf16LE(psScript);
         var child = child_process.execFile(
             process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]
+            ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]
         );
 
         var stdout = '';
@@ -67,6 +67,9 @@ function runPowerShell(psScript, callback) {
         child.on('exit', function () {
             callback(stdout.trim(), stderr.trim());
         });
+        if (child.stdin && typeof child.stdin.end === 'function') {
+            child.stdin.end();
+        }
     } catch (e) {
         callback('', 'Exec error: ' + e.message);
     }
