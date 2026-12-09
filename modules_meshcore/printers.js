@@ -99,18 +99,28 @@ function getPrinters(reqId) {
         "  }",
         "}",
         "$out = [PSCustomObject]@{ loggedInUser = $(if ($loggedUser) { $loggedUser } else { 'None' }); defaultPrinter = $defaultPrinter; printers = $results }",
-        "$out | ConvertTo-Json -Depth 4 -Compress"
+        "$json = $out | ConvertTo-Json -Depth 4 -Compress",
+        "Write-Output ('###JSON_START###' + $json + '###JSON_END###')"
     ].join("\r\n");
 
     runPowerShell(ps, function (stdout, stderr) {
         try {
-            var parsed = JSON.parse(stdout);
+            var startMarker = '###JSON_START###';
+            var endMarker = '###JSON_END###';
+            var sIdx = stdout.indexOf(startMarker);
+            var eIdx = stdout.indexOf(endMarker);
+            var jsonStr = (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx)
+                ? stdout.substring(sIdx + startMarker.length, eIdx).trim()
+                : stdout.trim();
+
+            var parsed = JSON.parse(jsonStr);
             if (parsed.printers && !Array.isArray(parsed.printers)) {
                 parsed.printers = [parsed.printers];
             }
             sendResponse('printersResult', reqId, { data: parsed });
         } catch (e) {
-            sendResponse('printersResult', reqId, { error: 'Failed to parse printer list. ' + (stderr || e.message) });
+            var preview = stdout ? stdout.substring(0, 180) : '(empty stdout)';
+            sendResponse('printersResult', reqId, { error: 'Failed to parse printer list. ' + (stderr || e.message) + ' | Out: ' + preview });
         }
     });
 }
